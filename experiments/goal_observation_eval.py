@@ -96,14 +96,16 @@ from experiments.common import (  # noqa: E402
     bfs_plan,
     dump_json,
     encode_goal_image,
-    fixed_goal_cfg,
     groups_matched,
+    has_lava,
     load_agent,
     oracle_z_check,
+    pinned_layout_cfg,
     posterior_rollout,
     random_policy,
     reward_of,
     sample_cell,
+    sample_lava,
     save_fig,
     unwrap_env,
 )
@@ -119,24 +121,26 @@ OUT = pathlib.Path(__file__).resolve().parent / "out"
 def _episode_layout(mode: str, env_cfg, rng):
     """Read this episode's layout off the config and pick the goal-image target.
 
-    `evaluate` has already sampled the spawn and green-square positions into
+    `evaluate` has already sampled the spawn, green-square and lava positions into
     `env_cfg` and built the env from it, so here we just read them back and choose
     the target the goal image depicts: the green square (`square` mode, the real
     task) or an arbitrary interior cell (`random` mode). Returns `(size, spawn_pos,
-    spawn_dir, square, target_pos, target_dir)`.
+    spawn_dir, square, target_pos, target_dir, lava)`.
     """
     size = int(env_cfg.env_size)
     spawn_pos = (int(env_cfg.agent_start_pos_x), int(env_cfg.agent_start_pos_y))
     spawn_dir = int(env_cfg.agent_start_dir)
     square = (int(env_cfg.goal_pos_x), int(env_cfg.goal_pos_y))
+    lava = [(int(x), int(y)) for x, y in (env_cfg.get("lava_pos") or [])]
 
     if mode == "square":
         target_pos = square
     elif mode == "random":
-        target_pos = sample_cell(size, rng)
+        # A target on lava is a state the agent dies on reaching, not one to hand it.
+        target_pos = sample_cell(size, rng, avoid=lava)
     else:
         raise ValueError(f"unknown target mode: {mode}")
-    return size, spawn_pos, spawn_dir, square, target_pos, int(rng.integers(4))
+    return size, spawn_pos, spawn_dir, square, target_pos, int(rng.integers(4)), lava
 
 
 # --------------------------------------------------------------- the layers
@@ -180,9 +184,9 @@ def _drive(agent, spec, env, seed, policy, target_pos, target_dir, goal, device,
 
 def run_episode(agent, spec, env, task, env_cfg, mode, seed, rng, max_steps, device):
     """One episode: read the chosen layout off the config, build the goal, run the layers."""
-    size, spawn_pos, spawn_dir, square, target_pos, target_dir = _episode_layout(mode, env_cfg, rng)
+    size, spawn_pos, spawn_dir, square, target_pos, target_dir, lava = _episode_layout(mode, env_cfg, rng)
 
-    plan = bfs_plan(size, spawn_pos, spawn_dir, target_pos, target_dir)
+    plan = bfs_plan(size, spawn_pos, spawn_dir, target_pos, target_dir, lava=lava)
     if plan is None:
         return None
     goal = encode_goal_image(agent, env, target_pos, target_dir)
@@ -193,6 +197,7 @@ def run_episode(agent, spec, env, task, env_cfg, mode, seed, rng, max_steps, dev
         "spawn": [list(spawn_pos), spawn_dir],
         "target": [list(target_pos), target_dir],
         "green_square": [int(v) for v in square],
+        "lava": [[int(x), int(y)] for x, y in lava],
         "oracle": oracle_z_check(agent, spec, env, goal, target_pos, target_dir, plan, device, seed=seed),
         "policy": _drive(
             agent, spec, env, seed, actor_policy(agent, goal), target_pos, target_dir, goal, device, max_steps
@@ -253,6 +258,10 @@ def evaluate(logdir, modes, episodes, max_steps, device, seed):
     task = env_cfg.task
     random_goal = "fixed" not in task
     size = int(env_cfg.env_size)
+    # A lava run keeps its own env (its WM never saw a lava-free grid), which means
+    # the eval also has to choose the hazards — see `common/grid.sample_lava`.
+    lava_run = has_lava(env_cfg)
+    n_lava = int(env_cfg.get("n_lava", 0)) if lava_run else 0
     # Same sub-config Dreamer builds its own spec from, so the eval routes states
     # and goals exactly as the run did while training.
     spec = goals.make_goal_spec(config.model)
@@ -267,8 +276,14 @@ def evaluate(logdir, modes, episodes, max_steps, device, seed):
             spawn_pos = sample_cell(size, rng)
             spawn_dir = int(rng.integers(4))
             square = sample_cell(size, rng) if random_goal else None
-            # 2.2 Build a fixed-goal env carrying this episode's layout.
-            episode_cfg = fixed_goal_cfg(env_cfg, goal_pos=square, agent_start_pos=spawn_pos, agent_start_dir=spawn_dir)
+            #     Lava last, so it avoids both — a hazard on the square or the spawn
+            #     is a layout the env refuses to build.
+            occupied = [c for c in (spawn_pos, square) if c is not None]
+            lava = sample_lava(size, n_lava, rng, avoid=occupied) if lava_run else None
+            # 2.2 Build an env carrying this episode's layout, pinned in full.
+            episode_cfg = pinned_layout_cfg(
+                env_cfg, goal_pos=square, agent_start_pos=spawn_pos, agent_start_dir=spawn_dir, lava_pos=lava
+            )
             env = make_env(episode_cfg, 0)
             # 2.3 run_episode reads the layout back off episode_cfg.
             record = run_episode(agent, spec, env, task, episode_cfg, mode, seed + i, rng, max_steps, device)

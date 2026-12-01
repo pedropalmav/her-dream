@@ -23,7 +23,7 @@ run's task), because each env poses a different question:
     spawn/goal poses — spawns the agent never trained from — and the two blocks
     are reported separately so in- and out-of-distribution do not pool.
 
-The layout is dictated per pair via `fixed_goal_cfg` — the controllable FixedGoal
+The layout is dictated per pair via `pinned_layout_cfg` — the controllable FixedGoal
 env honours both the spawn and the square — and the goal z comes from
 `encode_goal_image`: the env renders the target state (green square at the pair's
 position, agent at the target cell) and the frozen WM encodes it. Because we
@@ -69,7 +69,8 @@ were trained with `env.time_limit=100`, so their default budget is 100 steps, no
 
 Results go to `experiments/out/success_rate_<suite>.{json,png}`, plus a per-cell
 success map (`..._map.png`) whenever the suite has a sweep block. Runs whose room
-layout differs from the suite's are skipped rather than silently mixed in.
+layout differs from the suite's are skipped rather than silently mixed in — so are
+`lava-grid` runs, since no suite pins a lava layout yet.
 
 Cost: a failed pair burns the whole step budget (default: the run's
 `env.time_limit`, 1000), so the worst case is ~1M WM steps per policy per model,
@@ -104,11 +105,12 @@ from experiments.common import (  # noqa: E402
     bfs_plan,
     dump_json,
     encode_goal_image,
-    fixed_goal_cfg,
     groups_matched,
+    has_lava,
     load_agent,
     make_suite,
     oracle_z_check,
+    pinned_layout_cfg,
     posterior_rollout,
     random_policy,
     reward_of,
@@ -194,7 +196,9 @@ def run_pair(agent, spec, env_cfg, pair, device, max_steps, rng, base_seed, skip
     (spawn_pos, spawn_dir) = tuple(pair["spawn"][0]), pair["spawn"][1]
     (target_pos, target_dir) = tuple(pair["goal"][0]), pair["goal"][1]
 
-    episode_cfg = fixed_goal_cfg(env_cfg, goal_pos=pair["square"], agent_start_pos=spawn_pos, agent_start_dir=spawn_dir)
+    episode_cfg = pinned_layout_cfg(
+        env_cfg, goal_pos=pair["square"], agent_start_pos=spawn_pos, agent_start_dir=spawn_dir
+    )
     env = make_env(episode_cfg, 0)
     # The green square sits at the pair's cell in BOTH the goal image and the live
     # episode, so the goal is consistent with the episode by construction; only the
@@ -543,6 +547,12 @@ def main():
     for logdir in args.logdir:
         print(f"\n=== {logdir} ===")
         agent, config, env_cfg = load_agent(logdir, args.device)
+        if has_lava(env_cfg):
+            # The suites are lava-free: scoring a lava run on them would build a
+            # grid its WM never saw (and `pinned_layout_cfg` refuses to without
+            # `lava_pos`). Skip it like any other layout mismatch.
+            print(f"  ! skipped: {env_cfg.task} carries lava, which no benchmark suite pins yet")
+            continue
         layout = run_layout(env_cfg)
         if pairs is None:
             # The suite is a pure function of the room (size, and for fixed_goal

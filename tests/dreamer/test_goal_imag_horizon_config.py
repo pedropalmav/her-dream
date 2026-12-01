@@ -57,3 +57,32 @@ class TestDreamerReadsConfig:
         cfg = _compose("model.goal_imag_horizon=12")
         assert "goal_imag_horizon" in cfg.model
         assert int(cfg.model.goal_imag_horizon) == 12
+
+
+class TestExploreGoalConfig:
+    """`model.explore_goal` (goal_sample=explore_imagination[_refresh])."""
+
+    def test_default_rollouts(self):
+        assert _compose().model.explore_goal.num_rollouts == 16
+
+    def test_composes_with_the_explorer_source(self):
+        cfg = _compose("env.goal_sample=explore_imagination_refresh", "lexa=True", "model.explore_goal.num_rollouts=4")
+        assert cfg.trainer.goal_sample == "explore_imagination_refresh"
+        assert cfg.model.explore_goal.num_rollouts == 4
+
+
+class TestGoalRefreshEvery:
+    """`env.goal_refresh_every` (imagination_refresh) follows the goal horizon by default."""
+
+    def test_defaults_to_goal_imag_horizon(self):
+        cfg = _compose()
+        assert cfg.env.goal_refresh_every == cfg.model.goal_imag_horizon == 15
+        assert cfg.trainer.goal_refresh_every == 15
+
+    def test_tracks_the_horizon(self):
+        cfg = _compose("model.imag_horizon=30")
+        assert cfg.env.goal_refresh_every == cfg.trainer.goal_refresh_every == 30
+
+    def test_explicit_value_decouples_it(self):
+        cfg = _compose("model.goal_imag_horizon=30", "env.goal_refresh_every=10")
+        assert cfg.env.goal_refresh_every == cfg.trainer.goal_refresh_every == 10

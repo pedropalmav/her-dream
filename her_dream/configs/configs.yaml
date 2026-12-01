@@ -29,6 +29,7 @@ wm_only: False
 freeze_wm: False
 train_text_only: False
 plan2explore: False
+lexa: False
 load_from: null
 # Load only the world model from `load_from` and re-initialize actor/critic.
 # Needed for checkpoints whose actor/critic were built without a goal input
@@ -42,7 +43,12 @@ env:
   scope: ${scope}
   stochastic_classes: ${model.rssm.discrete}
   stochastic_rows: ${model.rssm.stoch}
-  goal_sample: buffer # buffer|text|random|imagination|image
+  goal_sample: buffer # buffer|text|random|imagination|imagination_refresh|explore_imagination|explore_imagination_refresh|image|peg
+  # goal_sample=imagination_refresh / explore_imagination_refresh only: re-imagine the goal every K agent steps
+  # (K env steps at action_repeat=1), from the agent's current posterior. Tied to
+  # how far ahead goals are imagined, so a goal is not replaced before the agent
+  # could reach it; set explicitly to decouple.
+  goal_refresh_every: ${model.goal_imag_horizon}
   mission_text: ${mission_text}
 
 model:
@@ -56,6 +62,7 @@ model:
   freeze_wm: ${freeze_wm}
   train_text_only: ${train_text_only}
   plan2explore: ${plan2explore}
+  lexa: ${lexa}
   prob_threshold: ${oc.select:prob_threshold,0.5}
   prob_threshold_step: ${oc.select:prob_threshold_step,0.05}
   reward_offset: ${reward_offset}
@@ -91,9 +98,14 @@ trainer:
   update_log_every: 5e3
   action_repeat: ${env.action_repeat}
   goal_sample: ${env.goal_sample}
+  goal_refresh_every: ${env.goal_refresh_every}
   goal_type: ${goal_type}
   state_repr: ${state_repr}
   goal_repr: ${goal_repr}
   scope: ${scope}
   wm_only: ${wm_only}
   train_text_only: ${train_text_only}
+  lexa: ${lexa}
+  plan2explore: ${plan2explore}
+  explore_every_ep: ${model.explore_every_ep}
+  peg: ${model.peg}

@@ -11,8 +11,8 @@ from minigrid.core.constants import DIR_TO_VEC
 from omegaconf import OmegaConf
 
 import her_dream.goals as goals
-from experiments.common import has_lava, pinned_layout_cfg, suite_of
-from experiments.goal_observation_eval import _sample_lava, bfs_plan
+from experiments.common import bfs_plan, has_lava, pinned_layout_cfg, suite_of
+from experiments.common import sample_lava as _sample_lava
 from her_dream.envs import make_env
 
 FORWARD = 2

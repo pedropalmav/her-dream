@@ -19,12 +19,14 @@ Three suites, one per env, because the question each env poses is different:
     room). That is a complete map of the goal-conditioning rather than a sample
     of it. The remaining pairs are drawn at random as above, to also measure
     spawns the agent never trained from.
-  * **`lava_grid`** (`generate_lava_pairs`) — `random_goal` plus a pinned lava
-    layout per pair (`n_lava` cells, the run's own count). The lava avoids the
-    spawn, the green square and the goal cell (a goal on lava is a death state,
-    not a task), and `plan_len` is measured *around* it, so every pair has a
-    route that survives. Training resamples the lava every episode, so the suite
-    draws it per pair instead of fixing one layout for all of them.
+  * **`lava_grid`** (`generate_lava_pairs`) — the **same tasks as `random_goal`,
+    pair for pair**, each with a pinned lava layout added (`n_lava` cells, the
+    run's own count). Holding the tasks fixed makes "how much does lava hurt?" a
+    controlled comparison: pair `i` succeeds or fails on both suites with only
+    the lava differing. The lava avoids the spawn, the green square and the goal
+    cell (a goal on lava is a death state, not a task) and is redrawn until a
+    route to the goal survives; `plan_len` is that route's length. Training
+    resamples the lava every episode, so each pair gets its own layout.
 
 `PAIRS_SEED` / `FIXED_SEED` / `LAVA_SEED` are frozen on purpose: changing one
 silently invalidates every success rate already recorded against that suite.
@@ -168,39 +170,44 @@ def generate_lava_pairs(
     size: int,
     n_lava: int,
     n: int = N_PAIRS,
-    seed: int = LAVA_SEED,
+    seed: int = PAIRS_SEED,
+    lava_seed: int = LAVA_SEED,
     min_plan_len: int = MIN_PLAN_LEN,
+    max_draws: int = 1000,
 ) -> list:
-    """The `n` benchmark pairs for a `size`x`size` `lava_grid` room, deterministically.
+    """`generate_pairs`' tasks, pair for pair, each with `n_lava` lava cells pinned.
 
-    Drawn like `generate_pairs` (spawn, goal and square independent), then
-    `n_lava` lava cells per pair that avoid the spawn, the square and the goal cell:
+    The tasks come from `generate_pairs` with the same `seed`, untouched, so pair
+    `i` here is pair `i` of the `random_goal` suite plus lava. The lava has its
+    own random stream (`lava_seed`), so drawing it never shifts which tasks are
+    chosen. The cells avoid:
 
-      * spawn and square, because cookie-env's `LavaGrid` refuses a pinned lava
-        cell on either (and in training the lava never lands on them);
+      * the spawn and the square, because cookie-env's `LavaGrid` refuses a pinned
+        lava cell on either (and in training the lava never lands on them);
       * the goal cell, because standing on lava ends the episode, so a goal there
         is not a state the agent can be asked to reach.
 
-    `plan_len` is the cell-only BFS distance *around* the lava, so the
-    `min_plan_len` filter also rejects pairs whose goal the lava walls off. Each
-    record carries its layout as `"lava": [[x, y], ...]`.
+    A layout that walls the goal off is redrawn (the lava, never the task) until a
+    route survives; `plan_len` becomes that route's length. Lava can only lengthen
+    a route, so the `min_plan_len` filter still holds. Each record carries its
+    layout as `"lava": [[x, y], ...]`.
     """
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(lava_seed)
     pairs = []
-    while len(pairs) < n:
-        spawn_pos = sample_cell(size, rng)
-        spawn_dir = int(rng.integers(4))
-        goal_pos = sample_cell(size, rng)
-        goal_dir = int(rng.integers(4))
-        square = sample_cell(size, rng)
-        lava = sample_lava(size, n_lava, rng, avoid=(spawn_pos, square, goal_pos))
-
-        plan = bfs_plan(size, spawn_pos, spawn_dir, goal_pos, target_dir=None, lava=lava)
-        if plan is None or len(plan) < min_plan_len:
-            continue
-
+    for pair in generate_pairs(size, n=n, seed=seed, min_plan_len=min_plan_len):
+        (spawn_pos, spawn_dir), (goal_pos, goal_dir) = pair["spawn"], pair["goal"]
+        avoid = (tuple(spawn_pos), tuple(goal_pos), tuple(pair["square"]))
+        for _ in range(max_draws):
+            lava = sample_lava(size, n_lava, rng, avoid=avoid)
+            plan = bfs_plan(size, spawn_pos, spawn_dir, goal_pos, target_dir=None, lava=lava)
+            if plan is not None:
+                break
+        else:
+            # Only reachable with so much lava that almost every layout seals the
+            # goal in; fail loudly rather than loop forever.
+            raise ValueError(f"no lava layout of {n_lava} cells leaves pair {pair['index']}'s goal reachable")
         pairs.append(
-            _record(len(pairs), spawn_pos, spawn_dir, goal_pos, goal_dir, square, len(plan), "random", lava=lava)
+            _record(pair["index"], spawn_pos, spawn_dir, goal_pos, goal_dir, pair["square"], len(plan), "random", lava)
         )
     return pairs
 
@@ -239,5 +246,7 @@ def make_suite(name: str, size: int, *, spawn=None, square=None, n_lava=None, n:
         if n_lava is None:
             raise ValueError("the lava_grid suite needs the run's lava count (env.n_lava)")
         pairs = generate_lava_pairs(size, int(n_lava), n=n)
-        return pairs, {**suite_meta(size, n=n, seed=LAVA_SEED), "name": name, "n_lava": int(n_lava)}
+        # `seed` is the task stream, shared with random_goal; `lava_seed` the layouts.
+        meta = {**suite_meta(size, n=n), "name": name, "n_lava": int(n_lava), "lava_seed": LAVA_SEED}
+        return pairs, meta
     raise ValueError(f"unknown suite {name!r} (expected 'random_goal', 'fixed_goal' or 'lava_grid')")

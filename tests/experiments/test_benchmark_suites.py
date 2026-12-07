@@ -17,10 +17,12 @@ import her_dream.goals as goals
 from experiments.common import (
     LAVA_SEED,
     MIN_PLAN_LEN,
+    PAIRS_SEED,
     agent_pose,
     bfs_plan,
     encode_goal_image,
     generate_lava_pairs,
+    generate_pairs,
     make_suite,
     pinned_layout_cfg,
     unwrap_env,
@@ -67,6 +69,23 @@ class TestLavaSuite:
     def test_deterministic(self, lava_pairs):
         assert generate_lava_pairs(SIZE, N_LAVA, n=200) == lava_pairs
 
+    def test_same_tasks_as_random_goal(self, lava_pairs):
+        """Pair i is random_goal's pair i plus lava: only the lava may differ, so the
+        two suites' numbers compare pair for pair."""
+        plain = generate_pairs(SIZE, n=200)
+        task = ("index", "spawn", "goal", "square", "on_square", "block")
+        for lava_pair, plain_pair in zip(lava_pairs, plain, strict=True):
+            assert {k: lava_pair[k] for k in task} == {k: plain_pair[k] for k in task}
+
+    def test_lava_only_lengthens_the_route(self, lava_pairs):
+        plain = generate_pairs(SIZE, n=200)
+        assert all(lv["plan_len"] >= p["plan_len"] for lv, p in zip(lava_pairs, plain, strict=True))
+
+    def test_hopeless_lava_count_fails_loudly(self):
+        """A count that seals every goal in raises instead of looping forever."""
+        with pytest.raises(ValueError, match="no lava layout"):
+            generate_lava_pairs(SIZE, (SIZE - 2) ** 2 - 3, n=1, max_draws=5)
+
     def test_every_pair_carries_its_lava(self, lava_pairs):
         for pair in lava_pairs:
             cells = [tuple(c) for c in pair["lava"]]
@@ -97,7 +116,8 @@ class TestLavaSuite:
         assert len(pairs) == 10
         assert meta["name"] == "lava_grid"
         assert meta["n_lava"] == N_LAVA
-        assert meta["seed"] == LAVA_SEED
+        assert meta["seed"] == PAIRS_SEED  # the tasks are random_goal's
+        assert meta["lava_seed"] == LAVA_SEED
 
     def test_make_suite_needs_the_lava_count(self):
         with pytest.raises(ValueError, match="lava count"):

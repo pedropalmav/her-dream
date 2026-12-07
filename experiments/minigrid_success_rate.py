@@ -25,9 +25,11 @@ because each env poses a different question:
     goal-conditioning instead of a sample. The remaining 748 pairs are sampled
     spawn/goal poses — spawns the agent never trained from — and the two blocks
     are reported separately so in- and out-of-distribution do not pool.
-  * `lava_grid` — sampled like `random_goal`, plus a pinned lava layout per pair
-    (`env.n_lava` cells, avoiding the spawn, the square and the goal cell, with
-    the goal reachable *around* the lava). Since the episode can now end before
+  * `lava_grid` — the `random_goal` tasks, pair for pair, each with a pinned
+    lava layout added (`env.n_lava` cells, avoiding the spawn, the square and the
+    goal cell, with the goal reachable *around* the lava), so the two suites'
+    numbers differ only by the lava. The run is driven on its own `LavaGrid` env,
+    never on a lava-free stand-in. Since the episode can now end before
     the budget runs out, every drive has three outcomes: success, death (stepped
     into lava) and timeout. The death rate is reported next to the success rate.
 

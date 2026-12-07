@@ -58,7 +58,14 @@ def encode_goal_image(agent, env, target_pos, target_dir) -> torch.Tensor:
     `encode_observation` routes through `goals.goal_from_latent`, so the goal comes
     back in whatever representation the run's goal_type asks for (a stoch sample,
     an argmax one-hot, or the raw logit) — no branching needed here.
+
+    The env is reset first. The goal image copies the live episode's layout, and
+    cookie-env's `LavaGrid` only lays its (pinned) lava down on reset: on an env
+    fresh out of `make_env`, `lava_positions` is still empty and the goal would be
+    rendered on a lava-free grid the episode does not have. Callers re-seed and
+    reset on their own rollout anyway, so the extra reset costs nothing else.
     """
+    env.reset()
     # TimeLimit/Dtype wrap GoalImageObservation and gymnasium wrappers no longer
     # forward attribute access, so reach the method explicitly.
     render_goal = env.get_wrapper_attr("goal_observation")

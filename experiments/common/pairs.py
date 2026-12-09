@@ -5,7 +5,7 @@ agent at a known pose, ask it to reach a known pose. Success rates measured on a
 suite are comparable across models and across reruns because a suite is a pure
 function of its parameters — no env, no torch, no checkpoint, no wall clock.
 
-Two suites, one per env, because the question each env poses is different:
+Three suites, one per env, because the question each env poses is different:
 
   * **`random_goal`** (`generate_pairs`) — the layout moves every episode, so the
     tasks are *sampled*: random spawn pose, random goal pose, and a green square
@@ -19,24 +19,37 @@ Two suites, one per env, because the question each env poses is different:
     room). That is a complete map of the goal-conditioning rather than a sample
     of it. The remaining pairs are drawn at random as above, to also measure
     spawns the agent never trained from.
+  * **`lava_grid`** (`generate_lava_pairs`) — the **same tasks as `random_goal`,
+    pair for pair**, each with a pinned lava layout added (`n_lava` cells, the
+    run's own count). Holding the tasks fixed makes "how much does lava hurt?" a
+    controlled comparison: pair `i` succeeds or fails on both suites with only
+    the lava differing. The lava avoids the spawn, the green square and the goal
+    cell (a goal on lava is a death state, not a task) and is redrawn until a
+    route to the goal survives; `plan_len` is that route's length. Training
+    resamples the lava every episode, so each pair gets its own layout.
 
-`PAIRS_SEED` / `FIXED_SEED` are frozen on purpose: changing one silently
-invalidates every success rate already recorded against that suite.
+`PAIRS_SEED` / `FIXED_SEED` / `LAVA_SEED` are frozen on purpose: changing one
+silently invalidates every success rate already recorded against that suite.
 """
 
 import numpy as np
 
-from .grid import bfs_plan, sample_cell
+from .grid import bfs_plan, sample_cell, sample_lava
 
 PAIRS_SEED = 20260811
 FIXED_SEED = 20260812
+LAVA_SEED = 20260813
 N_PAIRS = 1000
 MIN_PLAN_LEN = 4
 
 
-def _record(index, spawn_pos, spawn_dir, goal_pos, goal_dir, square, plan_len, block):
-    """One benchmark pair, in the schema both suites share."""
-    return {
+def _record(index, spawn_pos, spawn_dir, goal_pos, goal_dir, square, plan_len, block, lava=None):
+    """One benchmark pair, in the schema every suite shares.
+
+    `lava` is set only by the lava suite, so the lava-free suites keep exactly
+    the records (and the JSON) they always produced.
+    """
+    record = {
         "index": index,
         "spawn": [list(spawn_pos), int(spawn_dir)],
         "goal": [list(goal_pos), int(goal_dir)],
@@ -45,6 +58,9 @@ def _record(index, spawn_pos, spawn_dir, goal_pos, goal_dir, square, plan_len, b
         "on_square": tuple(goal_pos) == tuple(square),
         "block": block,
     }
+    if lava is not None:
+        record["lava"] = [[int(x), int(y)] for x, y in lava]
+    return record
 
 
 def generate_pairs(size: int, n: int = N_PAIRS, seed: int = PAIRS_SEED, min_plan_len: int = MIN_PLAN_LEN) -> list:
@@ -150,19 +166,67 @@ def generate_fixed_goal_pairs(
     return pairs
 
 
+def generate_lava_pairs(
+    size: int,
+    n_lava: int,
+    n: int = N_PAIRS,
+    seed: int = PAIRS_SEED,
+    lava_seed: int = LAVA_SEED,
+    min_plan_len: int = MIN_PLAN_LEN,
+    max_draws: int = 1000,
+) -> list:
+    """`generate_pairs`' tasks, pair for pair, each with `n_lava` lava cells pinned.
+
+    The tasks come from `generate_pairs` with the same `seed`, untouched, so pair
+    `i` here is pair `i` of the `random_goal` suite plus lava. The lava has its
+    own random stream (`lava_seed`), so drawing it never shifts which tasks are
+    chosen. The cells avoid:
+
+      * the spawn and the square, because cookie-env's `LavaGrid` refuses a pinned
+        lava cell on either (and in training the lava never lands on them);
+      * the goal cell, because standing on lava ends the episode, so a goal there
+        is not a state the agent can be asked to reach.
+
+    A layout that walls the goal off is redrawn (the lava, never the task) until a
+    route survives; `plan_len` becomes that route's length. Lava can only lengthen
+    a route, so the `min_plan_len` filter still holds. Each record carries its
+    layout as `"lava": [[x, y], ...]`.
+    """
+    rng = np.random.default_rng(lava_seed)
+    pairs = []
+    for pair in generate_pairs(size, n=n, seed=seed, min_plan_len=min_plan_len):
+        (spawn_pos, spawn_dir), (goal_pos, goal_dir) = pair["spawn"], pair["goal"]
+        avoid = (tuple(spawn_pos), tuple(goal_pos), tuple(pair["square"]))
+        for _ in range(max_draws):
+            lava = sample_lava(size, n_lava, rng, avoid=avoid)
+            plan = bfs_plan(size, spawn_pos, spawn_dir, goal_pos, target_dir=None, lava=lava)
+            if plan is not None:
+                break
+        else:
+            # Only reachable with so much lava that almost every layout seals the
+            # goal in; fail loudly rather than loop forever.
+            raise ValueError(f"no lava layout of {n_lava} cells leaves pair {pair['index']}'s goal reachable")
+        pairs.append(
+            _record(pair["index"], spawn_pos, spawn_dir, goal_pos, goal_dir, pair["square"], len(plan), "random", lava)
+        )
+    return pairs
+
+
 def suite_meta(size: int, n: int = N_PAIRS, seed: int = PAIRS_SEED, min_plan_len: int = MIN_PLAN_LEN) -> dict:
     """The identity of a suite, to be stored alongside any result it produced."""
     return {"size": int(size), "n": int(n), "seed": int(seed), "min_plan_len": int(min_plan_len)}
 
 
-def make_suite(name: str, size: int, *, spawn=None, square=None, n: int = N_PAIRS) -> tuple:
+def make_suite(name: str, size: int, *, spawn=None, square=None, n_lava=None, n: int = N_PAIRS) -> tuple:
     """Build the named suite, returning `(pairs, meta)`.
 
     `meta` describes the suite completely enough that a result file says which
     questions produced it — including, for `fixed_goal`, the layout the sweep was
     enumerated against, so a caller can refuse to score two runs whose rooms
     differ. `spawn` (`((x, y), dir)`) and `square` (`(x, y)`) are read off the
-    evaluated run's env config and are required for `fixed_goal` only.
+    evaluated run's env config and are required for `fixed_goal` only. `n_lava`
+    (the run's `env.n_lava`) is required for `lava_grid` only, and is part of the
+    suite's identity: a run with a different lava count is asked a different question.
     """
     if name == "random_goal":
         return generate_pairs(size, n=n), {**suite_meta(size, n=n), "name": name}
@@ -178,4 +242,11 @@ def make_suite(name: str, size: int, *, spawn=None, square=None, n: int = N_PAIR
             "sweep": sum(p["block"] == "sweep" for p in pairs),
         }
         return pairs, meta
-    raise ValueError(f"unknown suite {name!r} (expected 'random_goal' or 'fixed_goal')")
+    if name == "lava_grid":
+        if n_lava is None:
+            raise ValueError("the lava_grid suite needs the run's lava count (env.n_lava)")
+        pairs = generate_lava_pairs(size, int(n_lava), n=n)
+        # `seed` is the task stream, shared with random_goal; `lava_seed` the layouts.
+        meta = {**suite_meta(size, n=n), "name": name, "n_lava": int(n_lava), "lava_seed": LAVA_SEED}
+        return pairs, meta
+    raise ValueError(f"unknown suite {name!r} (expected 'random_goal', 'fixed_goal' or 'lava_grid')")

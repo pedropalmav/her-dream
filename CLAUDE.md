@@ -155,6 +155,21 @@ available below `ts --get_gpu_free_perc` (90) percent memory used.
 `nvidia-smi` still shows raw utilisation, but only `ts -g` says *whose* job owns a
 card — check it before assuming one is free.
 
+## Run traceability and logdir protection (`tools/run_metadata.py`)
+
+Every `train.py` run writes `<logdir>/meta.json`: git SHA, branch and dirty flag, SLURM job
+ids, hostname, GPU, full command and date (`null` for whatever is unavailable, e.g. no repo
+inside Docker). With uncommitted changes it also writes `<logdir>/uncommitted.patch`, which
+includes untracked non-ignored files; `git checkout <sha> && git apply uncommitted.patch`
+rebuilds the code of the run. W&B gets `git_sha` and `git_dirty` in its config.
+
+**A logdir that already holds a run is refused** unless `overwrite=True` is passed.
+Overwriting deletes nothing: `console.log` and the metrics are still appended to, so prefer a
+new logdir. The check is a Hydra callback (`ProtectLogdir`, registered in `configs.yaml`)
+because Hydra rewrites `<logdir>/.hydra/` before `main` runs. It must raise `SystemExit`:
+Hydra turns any ordinary exception from a callback into a warning and keeps going.
+`.hydra/` alone does not count as a run.
+
 ## Goal-conditioned rewards (`rewards.py`) and goal behavior (`goals.py`)
 
 `make_reward(config)` dispatches on `goal_type` (top-level config key, propagated to env/model/buffer/trainer):

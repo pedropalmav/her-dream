@@ -9,6 +9,9 @@ defaults:
   - _self_
 
 logdir: logdir/${now:%Y-%m-%d}/${now:%H-%M-%S}
+# A logdir that already holds a run is refused unless this is True. Reusing one does
+# not delete the old files: console.log and the metrics are appended to.
+overwrite: False
 seed: 0
 deterministic_run: False
 device: "cuda:0"
@@ -16,6 +19,10 @@ device: "cuda:0"
 hydra:
   run:
     dir: ${logdir}
+  callbacks:
+    # Refuses an occupied logdir before Hydra overwrites its .hydra/ directory.
+    protect_logdir:
+      _target_: her_dream.tools.run_metadata.ProtectLogdir
 
 batch_size: 16
 batch_length: 64

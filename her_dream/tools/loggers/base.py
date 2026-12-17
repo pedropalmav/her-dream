@@ -29,3 +29,6 @@ class BaseLogger(abc.ABC):
         log_hparams: bool = False,
         hparams_run_name: str = ".",
     ) -> None: ...
+
+    def log_run_metadata(self, metadata: dict) -> None:
+        """Record which code produced the run. No-op by default: meta.json already has it."""

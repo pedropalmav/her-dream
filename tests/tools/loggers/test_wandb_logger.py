@@ -205,6 +205,13 @@ class TestWandbLoggerLogHydraConfig:
         assert isinstance(call_arg, str)
 
 
+class TestWandbLoggerRunMetadata:
+    def test_sends_sha_and_dirty_flag_to_config(self, mock_wandb, tmp_path):
+        lg = _make(mock_wandb, tmp_path)
+        lg.log_run_metadata({"git_sha": "abc", "git_dirty": True, "hostname": "h"})
+        lg._run.config.update.assert_called_once_with({"git_sha": "abc", "git_dirty": True}, allow_val_change=True)
+
+
 class TestWandbLoggerClose:
     def test_close_flushes_pending(self, mock_wandb, tmp_path):
         lg = _make(mock_wandb, tmp_path)

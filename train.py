@@ -32,6 +32,10 @@ from the (Hydra) config:
 Any other field (env, buffer type, goal_sample, trainer.steps, ...) can be
 overridden on the command line — the resulting run is independent of the source
 logdir.
+
+Every run records its commit and uncommitted changes in `<logdir>/meta.json` and
+`<logdir>/uncommitted.patch`. A logdir that already holds a run is refused unless
+`overwrite=True` is passed.
 """
 
 import atexit
@@ -328,6 +332,9 @@ def main(config):
     if config.deterministic_run:
         tools.enable_deterministic_run()
     logdir = pathlib.Path(config.logdir).expanduser()
+    # The ProtectLogdir callback already checked this for a normal launch, before Hydra
+    # touched the logdir; this covers --multirun, where that callback does not fire.
+    tools.check_logdir_available(logdir, config.overwrite)
     logdir.mkdir(parents=True, exist_ok=True)
 
     # Mirror stdout/stderr to a file under logdir while keeping console output.
@@ -335,10 +342,12 @@ def main(config):
     atexit.register(lambda: console_f.close())
 
     print("Logdir", logdir)
+    run_metadata = tools.write_run_metadata(logdir, repo_dir=pathlib.Path(__file__).parent)
 
     logger = tools.make_logger(config.logger, logdir)
     # save config
     logger.log_hydra_config(config)
+    logger.log_run_metadata(run_metadata)
 
     print("Create envs.")
     train_envs, eval_envs, obs_space, act_space = make_envs(config.env)

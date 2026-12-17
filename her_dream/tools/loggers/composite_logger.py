@@ -48,6 +48,10 @@ class CompositeLogger(BaseLogger):
         for lg in self._loggers:
             lg.log_hydra_config(config, name, step, log_hparams, hparams_run_name)
 
+    def log_run_metadata(self, metadata: dict) -> None:
+        for lg in self._loggers:
+            lg.log_run_metadata(metadata)
+
     def _compute_fps(self, step: int) -> float:
         if self._last_step is None:
             self._last_time = time.time()

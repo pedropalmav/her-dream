@@ -1,3 +1,4 @@
+import json
 import pathlib
 import sys
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ def make_config(tmp_path, **overrides):
         seed=42,
         deterministic_run=False,
         logdir=str(tmp_path / "logdir"),
+        overwrite=False,
         logger=SimpleNamespace(backends=["file"]),
         env=SimpleNamespace(goal_sample="buffer", task="random-goal_"),
         mission_text=False,
@@ -213,6 +215,29 @@ class TestLogdirSetup:
         registered_fn = mock_atexit.call_args[0][0]
         registered_fn()
         mock_console_log.return_value.close.assert_called_once()
+
+
+class TestRunTraceability:
+    def test_writes_meta_json_and_hands_it_to_the_logger(self, noop, mock_make_logger, cfg):
+        train.main.__wrapped__(cfg)
+        meta = json.loads((pathlib.Path(cfg.logdir) / "meta.json").read_text())
+        assert {"git_sha", "git_dirty"} <= meta.keys()
+        mock_make_logger.return_value.log_run_metadata.assert_called_once_with(meta)
+
+    def test_second_launch_fails_and_overwrite_allows_it(self, noop, mock_trainer_cls, cfg):
+        train.main.__wrapped__(cfg)
+        with pytest.raises(tools.LogdirExistsError):
+            train.main.__wrapped__(cfg)
+        assert mock_trainer_cls.call_count == 1
+        cfg.overwrite = True
+        train.main.__wrapped__(cfg)
+        assert mock_trainer_cls.call_count == 2
+
+    def test_load_from_does_not_trigger_the_protection(self, noop, mock_trainer_cls, tmp_path):
+        src = make_ckpt(tmp_path)
+        (src / "meta.json").write_text("{}")
+        train.main.__wrapped__(make_config(tmp_path, load_from=str(src), freeze_wm=True))
+        mock_trainer_cls.assert_called_once()
 
 
 class TestLogger:

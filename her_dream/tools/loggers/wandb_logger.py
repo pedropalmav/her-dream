@@ -89,6 +89,10 @@ class WandbLogger(BaseLogger):
             container = str(config)
         self._run.config.update(container, allow_val_change=True)
 
+    def log_run_metadata(self, metadata: dict) -> None:
+        git_keys = ("git_sha", "git_dirty")
+        self._run.config.update({k: metadata[k] for k in git_keys}, allow_val_change=True)
+
     def close(self) -> None:
         self._flush_pending()
         import wandb

@@ -306,6 +306,27 @@ class TestTerminatingEnvValidation:
         train.main.__wrapped__(cfg)
         assert "use_cont_head" not in capsys.readouterr().out
 
+    @pytest.mark.parametrize("penalty,warns", [(100.0, True), (333.0, False)])
+    def test_penalty_replaces_the_offset_only_from_the_horizon_up(self, noop, cfg, capsys, penalty, warns):
+        cfg.env.task = "lava-grid_"
+        cfg.model = SimpleNamespace(use_cont_head=True, horizon=333)
+        cfg.terminal_penalty = penalty
+        train.main.__wrapped__(cfg)
+        assert ("reward_offset" in capsys.readouterr().out) is warns
+
+    def test_penalty_without_cont_head_is_rejected(self, noop, cfg):
+        cfg.terminal_penalty = 333.0
+        with pytest.raises(ValueError, match="use_cont_head"):
+            train.main.__wrapped__(cfg)
+
+    def test_temporal_reward_warns_even_for_non_negative_goal_types(self, noop, cfg, capsys):
+        """The temporal distance replaces the analytic reward, and it is negative."""
+        cfg.env.task = "lava-grid_"
+        cfg.goal_type = "max_cosine"
+        cfg.model = SimpleNamespace(use_cont_head=True, imag_reward_source="temporal")
+        train.main.__wrapped__(cfg)
+        assert "reward_offset" in capsys.readouterr().out
+
     def test_missing_task_key_is_tolerated(self, noop, cfg):
         """Archived configs read back by evaluate.py / experiments/ predate this check."""
         del cfg.env.task

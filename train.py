@@ -46,7 +46,7 @@ import her_dream.tools as tools
 from her_dream.buffers import make_buffer
 from her_dream.dreamer import Dreamer
 from her_dream.envs import make_envs
-from her_dream.rewards import make_reward, reward_offset
+from her_dream.rewards import make_reward, reward_offset, terminal_penalty
 from her_dream.trainer import (
     EXPLORER_GOAL_SOURCES,
     REFRESHED_GOAL_SOURCES,
@@ -136,6 +136,12 @@ def validate_config(config):
     if config.env.goal_sample == "text":
         assert config.mission_text, "goal_sample='text' requires mission_text=True so the agent owns a TextEncoderGRU."
 
+    if terminal_penalty(config) and not getattr(config.model, "use_cont_head", False):
+        raise ValueError(
+            "terminal_penalty needs model.use_cont_head=True: without the continue head no imagined "
+            "step is ever terminal, so the actor would never see the penalty."
+        )
+
     _validate_terminating_env(config)
 
 
@@ -160,12 +166,21 @@ def _validate_terminating_env(config):
     if suite not in _TERMINATING_SUITES:
         return
 
-    if reward_offset(config) == 0.0 and str(config.goal_type) not in _NON_NEGATIVE_GOAL_TYPES:
+    # The temporal reward is negative whatever the goal type. A terminal penalty of at
+    # least the effective horizon outweighs every -1 that dying could avoid.
+    negative_reward = (
+        getattr(config.model, "imag_reward_source", "goal") == "temporal"
+        or str(config.goal_type) not in _NON_NEGATIVE_GOAL_TYPES
+    )
+    penalty = terminal_penalty(config)
+    penalty_covers_it = penalty > 0 and penalty >= float(config.model.horizon)
+    if reward_offset(config) == 0.0 and negative_reward and not penalty_covers_it:
         print(
             f"[train] WARNING: the {suite} suite can terminate (stepping into lava) but "
             "reward_offset=0.0, so the reward stays in {-1, 0}. Ending an episode then stops the "
             "accumulation of -1s and is worth more than surviving it — the agent is rewarded for "
-            "dying. Set reward_offset=1.0 unless measuring exactly that."
+            "dying. Set reward_offset=1.0, or terminal_penalty >= model.horizon, unless measuring "
+            "exactly that."
         )
 
     # Without the continue head `Dreamer._imagination_cont` is all ones: no imagined

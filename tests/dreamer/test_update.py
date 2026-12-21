@@ -18,6 +18,7 @@ assert the returned metrics structure and the replay write-back instead.
 import pytest
 import torch
 
+from her_dream.dreamer import Dreamer
 from tests.dreamer.conftest import StubReplayBuffer, VariedReplayBuffer, make_real_dreamer
 
 
@@ -352,3 +353,102 @@ class TestLexaUpdate:
         agent, goal_shape = make_real_dreamer(model__imag_reward_source="temporal")
         metrics = agent.update(StubReplayBuffer(goal_shape))
         assert {"loss/temporal", "loss/policy", "loss/repval"} <= set(metrics)
+
+
+class TestTerminalPenalty:
+    """`terminal_penalty`: a one-off cost on reaching a terminal state (PED-54)."""
+
+    @staticmethod
+    def _capture(agent, name):
+        """Record the arguments `agent.ac.<name>` is called with."""
+        calls = []
+        original = getattr(agent.ac, name)
+
+        def spy(*args, **kwargs):
+            calls.append(args)
+            return original(*args, **kwargs)
+
+        setattr(agent.ac, name, spy)
+        return calls
+
+    def test_disabled_by_default(self):
+        agent, _ = make_real_dreamer(model__use_cont_head=True)
+        reward = torch.randn(2, 3, 1)
+        assert agent._penalize_terminal(reward, torch.ones_like(reward)) is reward
+
+    def test_needs_the_cont_head(self):
+        with pytest.raises(ValueError, match="use_cont_head"):
+            make_real_dreamer(terminal_penalty=10.0)
+
+    def test_imagined_reward_is_charged_by_predicted_termination(self):
+        # goal_type="full" never matches an imagined z, so the base reward is -1.
+        agent, gs = make_real_dreamer(model__use_cont_head=True, terminal_penalty=10.0)
+        calls = self._capture(agent, "imagination_loss")
+        _run_once(agent, gs)
+        _, _, reward, cont, _ = calls[0]
+        torch.testing.assert_close(reward, -1.0 - 10.0 * (1.0 - cont))
+
+    def test_replay_reward_is_charged_on_terminal_steps_only(self):
+        agent, gs = make_real_dreamer(model__use_cont_head=True, terminal_penalty=10.0)
+        calls = self._capture(agent, "replay_value_loss")
+        buffer = StubReplayBuffer(gs)
+        data, index, initial = buffer.sample()
+        data["is_terminal"][0, -1] = 1.0
+        buffer.sample = lambda: (data, index, initial)
+        agent.update(buffer)
+        term, reward = calls[0][3], calls[0][4]
+        assert term.sum() == 1
+        torch.testing.assert_close(reward, -10.0 * term)
+
+    def test_explorer_is_not_charged(self):
+        agent, gs = make_real_dreamer(
+            lexa=True, model__imag_reward_source="temporal", model__use_cont_head=True, terminal_penalty=1000.0
+        )
+        metrics, _ = _run_once(agent, gs)
+        assert metrics["explore_rew"].item() >= 0
+        assert metrics["rew"].item() < -10
+
+    @pytest.mark.parametrize(
+        "offset,penalty,dying_wins",
+        [(0.0, 0.0, True), (1.0, 0.0, False), (0.0, 333.0, False)],
+    )
+    def test_which_schemes_make_dying_worth_more_than_surviving(self, offset, penalty, dying_wins):
+        """The failure and both fixes, through the real lambda return: at the worst
+        temporal reward (d = 1), step into lava versus survive forever."""
+        agent, _ = make_real_dreamer(model__use_cont_head=True, reward_offset=offset, terminal_penalty=penalty)
+        disc = 1 - 1 / 333
+        step = offset - 1.0
+        shape = (1, 3, 1)
+
+        def first_return(term):
+            reward = agent._penalize_terminal(torch.full(shape, step), term)
+            value = torch.full(shape, step / (1 - disc))  # surviving forever
+            return agent.ac.lambda_return(torch.zeros(shape), term, reward, value, value, disc, 0.95)[0, 0, 0].item()
+
+        dead = torch.zeros(shape)
+        dead[:, 1:] = 1.0
+        # offset=1 at d=1 is worth exactly 0 either way, so dying must not be *better*.
+        assert (first_return(dead) > first_return(torch.zeros(shape)) + 1e-3) is dying_wins
+
+
+class TestTemporalRewardOffset:
+    def test_offset_reaches_the_temporal_reward(self):
+        """It used to skip `make_reward`, where the offset lives, and stay negative."""
+        agent, _ = make_real_dreamer(model__imag_reward_source="temporal", reward_offset=1.0)
+        stoch, goal = torch.rand(2, 3, 8, 8), torch.rand(2, 8, 8)
+        reward = agent._imagination_reward(None, stoch, None, goal)
+        torch.testing.assert_close(reward, 1.0 - agent.temporal_distance.distance(stoch, goal))
+
+
+class TestContMetrics:
+    def test_splits_the_prediction_by_the_real_flag(self):
+        pred = torch.tensor([[[0.9], [0.7], [0.1]]])
+        cont = torch.tensor([[[1.0], [1.0], [0.0]]])
+        metrics = Dreamer._cont_metrics(pred, cont)
+        assert metrics["con_on_live"].item() == pytest.approx(0.8)
+        assert metrics["con_on_terminal"].item() == pytest.approx(0.1)
+
+    def test_logged_with_the_head(self):
+        agent, gs = make_real_dreamer(model__use_cont_head=True)
+        metrics, _ = _run_once(agent, gs)
+        assert {"con_on_terminal", "con_on_live"} <= set(metrics)

@@ -13,6 +13,7 @@ import her_dream.distributions as dists
 import her_dream.goals as goals
 import her_dream.networks as networks
 import her_dream.peg as peg
+import her_dream.rewards as rewards
 import her_dream.rssm as rssm
 import her_dream.tools as tools
 from her_dream.actor_critic import ActorCritic
@@ -45,6 +46,15 @@ class Dreamer(nn.Module):
             )
         if self.imag_reward_source == "head" and not self.use_reward_head:
             raise ValueError("imag_reward_source='head' requires use_reward_head=True.")
+        # The analytic goal reward already carries the offset (`make_reward`); the
+        # temporal-distance reward does not go through it and adds it itself.
+        self.reward_offset = rewards.reward_offset(config)
+        self.terminal_penalty = rewards.terminal_penalty(config)
+        if self.terminal_penalty and not self.use_cont_head:
+            raise ValueError(
+                "terminal_penalty needs use_cont_head=True: without the continue head no imagined "
+                "step is ever terminal, so the actor would never see the penalty."
+            )
         self.goal_type = str(config.goal_type)
         self._goal_spec = goals.make_goal_spec(config)
         self.mission_text = config.mission_text
@@ -889,7 +899,9 @@ class Dreamer(nn.Module):
                 losses["rew"] = torch.mean(-self.reward(feat).log_prob(to_f32(data["reward"])))
             if self.use_cont_head:
                 cont = 1.0 - to_f32(data["is_terminal"])
-                losses["con"] = torch.mean(-self.cont(feat).log_prob(cont))
+                cont_dist = self.cont(feat)
+                losses["con"] = torch.mean(-cont_dist.log_prob(cont))
+                metrics.update(self._cont_metrics(cont_dist.mean.detach(), cont))
 
             # === Plan2Explore ensemble (optional) ===
             # Same placement rationale as the heads: trained whenever the world
@@ -998,6 +1010,7 @@ class Dreamer(nn.Module):
         # (B*T, T_imag, 1)
         imag_reward = to_f32(imag_reward)
         imag_cont = to_f32(self._imagination_cont(imag_feat))
+        imag_reward = self._penalize_terminal(imag_reward, 1.0 - imag_cont)
 
         imag_losses, imag_metrics, ret = self.ac.imagination_loss(imag_feat, imag_action, imag_reward, imag_cont, goal)
         losses.update(imag_losses)
@@ -1025,6 +1038,8 @@ class Dreamer(nn.Module):
             to_f32(data["is_terminal"]),
             to_f32(data["reward"]),
         )
+        # Same objective as in imagination, with the real flag instead of the predicted one.
+        reward = self._penalize_terminal(reward, term)
         feat = self.rssm.get_feat(post_stoch, post_deter)  # (B, T, F)
         boot = ret[:, 0].reshape(B, T, 1)
         replay_losses, replay_metrics = self.ac.replay_value_loss(
@@ -1072,6 +1087,28 @@ class Dreamer(nn.Module):
             return self._frozen_cont(imag_feat).mean
         return torch.ones(*imag_feat.shape[:2], 1, dtype=torch.float32, device=imag_feat.device)
 
+    def _penalize_terminal(self, reward, term):
+        """Subtract `terminal_penalty` in proportion to `term`, the terminal probability.
+
+        `lambda_return` credits the reward of a state to the action that led there and
+        cuts everything after a terminal one, so the penalty is paid once per death.
+        """
+        return reward - self.terminal_penalty * term if self.terminal_penalty else reward
+
+    @staticmethod
+    def _cont_metrics(pred, cont):
+        """Mean predicted continuation on the batch's terminal and live steps.
+
+        Terminals are rare, so the `con` loss is low even for a head that never
+        predicts one; `con_on_terminal` near 0 is what shows it recognises them.
+        NaN when the batch holds no step of that kind.
+        """
+        term = 1.0 - cont
+        return {
+            "con_on_terminal": (pred * term).sum() / term.sum(),
+            "con_on_live": (pred * cont).sum() / cont.sum(),
+        }
+
     def _imagination_reward(self, imag_feat, imag_stoch, imag_logit, goal):
         """Reward for the imagination rollout, selected by `imag_reward_source`.
 
@@ -1084,7 +1121,7 @@ class Dreamer(nn.Module):
             return self._frozen_reward(imag_feat).mode
         if self.imag_reward_source == "temporal":
             # LEXA's goal-reaching reward: minus the predicted steps to the goal.
-            return -self.temporal_distance.distance(imag_stoch, goal)
+            return self.reward_offset - self.temporal_distance.distance(imag_stoch, goal)
         reward_input = goals.reward_state(self._goal_spec, stoch=imag_stoch, logit=imag_logit, rssm=self.rssm)
         return self.reward_function(reward_input, goal)
 

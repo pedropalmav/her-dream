@@ -64,6 +64,21 @@ def reward_offset(config) -> float:
     return 0.0 if offset is None else float(offset)
 
 
+def terminal_penalty(config) -> float:
+    """What reaching a terminal state costs, 0.0 when the key is absent.
+
+    A magnitude: `Dreamer` subtracts it. Like `reward_offset` it is a run-level knob,
+    but it is not part of the reward function, because it depends on termination rather
+    than on (state, goal). `Dreamer._cal_grad` applies it where the losses are computed,
+    so stored rewards, HER relabelling and episode scores never include it.
+    """
+    penalty = getattr(config, "terminal_penalty", None)
+    penalty = 0.0 if penalty is None else float(penalty)
+    if penalty < 0:
+        raise ValueError(f"terminal_penalty is a magnitude and must be >= 0, got {penalty}.")
+    return penalty
+
+
 def make_reward(config):
     """The goal type's reward function, shifted by `config.reward_offset` if set."""
     return with_reward_offset(_goal_type_reward(config), reward_offset(config))

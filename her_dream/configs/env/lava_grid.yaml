@@ -5,6 +5,9 @@
 # surviving. See "reward_offset" in CLAUDE.md; train.py warns if it is left at 0.
 #
 #   python3 train.py env=lava_grid reward_offset=1.0
+#
+# `terminal_penalty` (>= model.horizon) is the alternative to the offset; it needs
+# model.use_cont_head=True, as learning about lava does in general.
 task: "lava-grid_"
 steps: 4.1e5
 env_num: 1

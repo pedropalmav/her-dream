@@ -245,6 +245,29 @@ two schemes are equivalent for the optimal policy — a constant shift moves eve
 something can terminate.
 `prob` and `max_cosine` are already non-negative and need no offset.
 
+The offset also reaches `imag_reward_source=temporal`, whose reward is `reward_offset - d`.
+Until PED-54 (2026-12-21) it did not: that branch skips `make_reward`, so earlier temporal
+runs trained on `-d` whatever offset their config says.
+
+### `terminal_penalty` — the cost of dying
+
+The alternative to the offset (default `0.0`, a magnitude): `Dreamer._cal_grad` subtracts
+`P * (1 - predicted continuation)` from the achiever's imagined reward and `P * is_terminal`
+from the reward of the replay value loss. Stored rewards, HER relabelling and
+`episode/score` never include it, and the explorer is not charged.
+
+```bash
+python3 train.py env=lava_grid model.use_cont_head=True terminal_penalty=333
+```
+
+- **It needs `model.use_cont_head=True`** (an error otherwise). `con_on_terminal` (should be
+  near 0) and `con_on_live` (near 1) show whether the head recognises terminal states; the
+  `con` loss alone does not, because terminals are rare.
+- **With `reward_offset=0`, use `P >= model.horizon` (333).** Dying avoids up to `horizon` -1s,
+  so a smaller penalty can still leave it the better option. `train.py` warns below that.
+- A large `P` widens the return spread `ReturnEMA` divides by, which shrinks the goal part of
+  the advantage. Watch `ret_005` / `ret_095`.
+
 The goal source is `env.goal_sample`:
 
 **Avoid `buffer` goals for new work — use `image` or `imagination`.** A state from a past

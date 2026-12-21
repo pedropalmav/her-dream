@@ -245,6 +245,15 @@ two schemes are equivalent for the optimal policy — a constant shift moves eve
 something can terminate.
 `prob` and `max_cosine` are already non-negative and need no offset.
 
+The offset reaches every `imag_reward_source` exactly once: `goal` through `make_reward`,
+`head` through the stored reward it regresses, and `temporal` in `Dreamer._imagination_reward`
+(`offset - distance`). **`temporal` ignored it until PED-51 (2026-12-21)**, so a temporal
+run from before then trained its achiever on `-distance` even with `reward_offset=1.0` in its
+config. The six `lava_grid` LEXA runs of that kind die in 93-97% of benchmark episodes
+(random actions: 38%), and their imagined `train/con` falls to 0.77-0.86 while the explorer's stays
+at 0.999. Because the temporal reward is negative under any goal type, `prob`/`max_cosine`
+need the offset too when it is the source.
+
 The goal source is `env.goal_sample`:
 
 **Avoid `buffer` goals for new work — use `image` or `imagination`.** A state from a past
@@ -360,7 +369,7 @@ independent of `lexa` — it works in an ordinary run too).
   `(j - i) / (T - 1)`, plus `neg_sampling_factor` extra cross-trajectory pairs
   labelled maximally distant so the predictor cannot collapse to a constant.
   Latents are detached, so it never shapes the representation.
-- `distance(stoch, goal)` — the reward is its negation.
+- `distance(stoch, goal)` — the reward is `reward_offset - distance`.
 
 Why it exists: with `goal_type=full` the analytic reward needs an exact 32-group
 `z` match, which is ~never satisfied (P ≈ 4e-13 under the text encoder — see the

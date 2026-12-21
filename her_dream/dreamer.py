@@ -19,6 +19,7 @@ from her_dream.actor_critic import ActorCritic
 from her_dream.networks import Projector
 from her_dream.optim import LaProp, clip_grad_agc_
 from her_dream.plan2explore import Disagreement
+from her_dream.rewards import reward_offset
 from her_dream.temporal_distance import TemporalDistance
 from her_dream.tools import to_f32
 
@@ -45,6 +46,7 @@ class Dreamer(nn.Module):
             )
         if self.imag_reward_source == "head" and not self.use_reward_head:
             raise ValueError("imag_reward_source='head' requires use_reward_head=True.")
+        self._reward_offset = reward_offset(config)
         self.goal_type = str(config.goal_type)
         self._goal_spec = goals.make_goal_spec(config)
         self.mission_text = config.mission_text
@@ -1078,13 +1080,19 @@ class Dreamer(nn.Module):
         This is the seam the exploration objectives plug into: "goal" is the
         analytic goal reward from `rewards.make_reward`, "head" is the learned
         reward predictor, "temporal" is LEXA's learned steps-to-goal.
+
+        `reward_offset` has to reach each source exactly once: "goal" gets it
+        inside `make_reward`, "head" regresses the stored reward, which already
+        carries it, and only "temporal" needs it added here.
         Returns (B*T, T_imag, 1).
         """
         if self.imag_reward_source == "head":
             return self._frozen_reward(imag_feat).mode
         if self.imag_reward_source == "temporal":
             # LEXA's goal-reaching reward: minus the predicted steps to the goal.
-            return -self.temporal_distance.distance(imag_stoch, goal)
+            # Without the offset it is negative everywhere, so with a continue
+            # head an imagined death is worth more than surviving.
+            return self._reward_offset - self.temporal_distance.distance(imag_stoch, goal)
         reward_input = goals.reward_state(self._goal_spec, stoch=imag_stoch, logit=imag_logit, rssm=self.rssm)
         return self.reward_function(reward_input, goal)
 

@@ -548,17 +548,27 @@ class TestSampleGoals:
         t = make_trainer(make_config(goal_sample="imagination", goal_type="full"))
         agent = MagicMock()
         new_goals = torch.ones(B, S, K)
-        agent.imagine_goal.return_value = new_goals
+        agent.imagine_goal.return_value = (new_goals, {})
         envs = make_mock_envs(goal_shape=(S, K))
         goals = torch.zeros(B, S, K)
         mask = torch.ones(B, dtype=torch.bool)
         t._sample_goals(agent, envs, mask, goals, make_trans())
         agent.imagine_goal.assert_called_once()
 
+    def test_imagination_records_survival_under_imagine_goal(self):
+        logger = MagicMock()
+        t = make_trainer(make_config(goal_sample="imagination", goal_type="full"), logger=logger)
+        agent = MagicMock()
+        agent.imagine_goal.return_value = torch.ones(B, S, K), {"survival": torch.tensor(0.5)}
+        mask = torch.ones(B, dtype=torch.bool)
+        t._sample_goals(agent, make_mock_envs(goal_shape=(S, K)), mask, torch.zeros(B, S, K), make_trans())
+        t._flush_goal_stats(t._goal_log_prefix)
+        logger.scalar.assert_called_once_with("imagine_goal/survival", torch.tensor(0.5))
+
     def test_imagination_1d_goal_slices_first_row(self):
         t = make_trainer(make_config(goal_sample="imagination", goal_type="first_row"))
         agent = MagicMock()
-        agent.imagine_goal.return_value = torch.ones(B, S, K)
+        agent.imagine_goal.return_value = (torch.ones(B, S, K), {})
         envs = make_mock_envs(goal_shape=(K,))
         goals = torch.zeros(B, K)
         mask = torch.ones(B, dtype=torch.bool)
@@ -1324,7 +1334,7 @@ class TestImaginationRefreshSampleGoals:
     def test_passes_the_masked_agent_state(self):
         t = make_trainer(refresh_config())
         agent = MagicMock()
-        agent.imagine_goal.return_value = torch.ones(1, S, K)
+        agent.imagine_goal.return_value = (torch.ones(1, S, K), {})
         state = tensordict_state(B)
         state["stoch"][1] = 1.0
         goals = torch.zeros(B, S, K)
@@ -1337,7 +1347,7 @@ class TestImaginationRefreshSampleGoals:
     def test_plain_imagination_ignores_state(self):
         t = make_trainer(make_config(goal_sample="imagination"))
         agent = MagicMock()
-        agent.imagine_goal.return_value = torch.ones(B, S, K)
+        agent.imagine_goal.return_value = (torch.ones(B, S, K), {})
         mask = torch.ones(B, dtype=torch.bool)
         t._sample_goals(agent, make_mock_envs(), mask, torch.zeros(B, S, K), make_trans(), state=object())
         assert "state" not in agent.imagine_goal.call_args.kwargs
@@ -1358,7 +1368,7 @@ def _counting_imagine_goal(calls):
 
     def imagine_goal(obs, state=None):
         calls.append(bool(obs["is_first"][0, 0]))
-        return torch.full((1, S, K), float(len(calls)))
+        return torch.full((1, S, K), float(len(calls))), {}
 
     return imagine_goal
 
@@ -1424,7 +1434,7 @@ class TestImaginationRefreshLoop:
     def test_no_goal_switch_key_for_other_sources(self):
         t = _make_begin_trainer({"steps": 1, "batch_length": 1000, "goal_sample": "imagination"})
         agent = make_mock_agent()
-        agent.imagine_goal.return_value = torch.ones(1, S, K)
+        agent.imagine_goal.return_value = (torch.ones(1, S, K), {})
         t.train_envs.step.side_effect = _refresh_episode(2)
         t.begin(agent)
         assert all("goal_switch" not in c.args[0] for c in t.replay_buffer.add_transition.call_args_list)
@@ -1507,7 +1517,7 @@ def _run_explore_refresh_begin(ep_len, k=3, **overrides):
     agent.act.return_value = (torch.zeros(1, A), state, {})
     calls = []
     imagine = _counting_imagine_goal(calls)
-    agent.explore_goal.side_effect = lambda obs, state=None: (imagine(obs, state), {"score_best": 0.0})
+    agent.explore_goal.side_effect = lambda obs, state=None: (imagine(obs, state)[0], {"score_best": 0.0})
     t.train_envs.step.side_effect = _refresh_episode(ep_len)
     t.begin(agent)
     stored = [c.args[0] for c in t.replay_buffer.add_transition.call_args_list]

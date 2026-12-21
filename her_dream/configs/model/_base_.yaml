@@ -70,6 +70,13 @@ peg:
 # of the rollout whose end state the explorer's critic values most is the goal.
 explore_goal:
   num_rollouts: 16
+# Survival filter for the same imagined goals (imagination[_refresh] and
+# explore_imagination[_refresh]): a goal whose rollout survives with probability
+# (product of the continue head over its steps) below `goal_min_survival` is
+# imagined again, up to `goal_max_resamples` times, then the safest attempt is
+# used. 0 disables it. Needs use_cont_head=True; meant for envs that terminate.
+goal_min_survival: 0.0
+goal_max_resamples: 10
 
 lr: 4e-5
 agc: 0.3

@@ -26,6 +26,9 @@ REFRESHED_GOAL_SOURCES = ("imagination_refresh", "explore_imagination_refresh")
 # Goal sources imagined with the explorer (`Dreamer.explore_goal`); they need
 # plan2explore=True or lexa=True.
 EXPLORER_GOAL_SOURCES = ("explore_imagination", "explore_imagination_refresh")
+# Goal sources that are the end state of an imagined rollout, so they can be
+# filtered by its survival (`model.goal_min_survival`).
+IMAGINED_GOAL_SOURCES = ("imagination", "imagination_refresh", *EXPLORER_GOAL_SOURCES)
 
 
 def check_goal_refresh_every(value):
@@ -73,9 +76,14 @@ class OnlineTrainer:
         # Period K (agent steps) of the mid-episode goal refresh; None when the
         # goal source picks one goal per episode.
         self._goal_refresh_every = None
-        # Logger namespace of the goal-selection score statistics (PEG and the
-        # explorer-rollout sources); eval logs under "eval_" + this.
-        self._goal_log_prefix = "explore_goal" if self._goal_sample in EXPLORER_GOAL_SOURCES else "peg"
+        # Logger namespace of the goal-selection statistics (PEG and the imagined
+        # sources); eval logs under "eval_" + this.
+        if self._goal_sample in EXPLORER_GOAL_SOURCES:
+            self._goal_log_prefix = "explore_goal"
+        elif self._goal_sample in IMAGINED_GOAL_SOURCES:
+            self._goal_log_prefix = "imagine_goal"
+        else:
+            self._goal_log_prefix = "peg"
         if self._goal_sample in REFRESHED_GOAL_SOURCES:
             self._goal_refresh_every = check_goal_refresh_every(config.goal_refresh_every)
         self._wm_only = bool(config.wm_only)
@@ -545,9 +553,9 @@ class OnlineTrainer:
 
         `state` is the agent state before observing `trans` (the one `agent.act`
         is about to consume); only the refreshed sources read it, to imagine
-        from where the agent is mid-episode. `log_prefix` namespaces the score
-        statistics of "peg" / "explore_imagination*" (None: the source's
-        training prefix, "peg" or "explore_goal"); they are accumulated and
+        from where the agent is mid-episode. `log_prefix` namespaces the selection
+        statistics of "peg" and the imagined sources (None: the source's
+        training prefix, `_goal_log_prefix`); they are accumulated and
         logged once per episode (`_flush_goal_stats`).
 
         Source is selected by self._goal_sample:
@@ -607,13 +615,14 @@ class OnlineTrainer:
                 # Mid-episode the start posterior depends on the history, so
                 # filter the obs onto the running state (obs_step still resets
                 # the is_first envs).
-                new_goals = agent.imagine_goal(trans[indices], state=state[indices])  # (N, S, K)
+                new_goals, metrics = agent.imagine_goal(trans[indices], state=state[indices])  # (N, S, K)
             else:
-                new_goals = agent.imagine_goal(trans[indices])  # (N, S, K)
+                new_goals, metrics = agent.imagine_goal(trans[indices])  # (N, S, K)
             goal_shape = envs.observation_space["goal"].shape
             if len(goal_shape) == 1:
                 new_goals = new_goals[:, 0, :]
             goals[indices] = new_goals
+            self._record_goal_stats(log_prefix, metrics, len(indices))
         elif self._goal_sample in EXPLORER_GOAL_SOURCES:
             indices = mask.nonzero(as_tuple=True)[0]
             # trans[indices] copies, as for "imagination". The refreshed source

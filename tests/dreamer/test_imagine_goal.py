@@ -21,18 +21,18 @@ def is_one_hot(z):
 
 class TestOutputShape:
     def test_full_returns_N_S_K(self, make_agent, obs):
-        goal = make_agent(goal_type="full").imagine_goal(obs)
+        goal, _ = make_agent(goal_type="full").imagine_goal(obs)
         assert goal.shape == (N, S, K)
 
     def test_argmax_full_returns_N_S_K(self, make_agent, obs):
-        goal = make_agent(goal_type="argmax_full").imagine_goal(obs)
+        goal, _ = make_agent(goal_type="argmax_full").imagine_goal(obs)
         assert goal.shape == (N, S, K)
 
 
 class TestGoalIsOneHot:
     @pytest.mark.parametrize("goal_type", ["full", "argmax_full"])
     def test_goal_is_one_hot(self, make_agent, obs, goal_type):
-        goal = make_agent(goal_type=goal_type).imagine_goal(obs)
+        goal, _ = make_agent(goal_type=goal_type).imagine_goal(obs)
         assert is_one_hot(goal)
 
 
@@ -48,7 +48,7 @@ class TestHorizonControlsRolloutLength:
     def test_horizon_zero_returns_posterior_z(self, make_agent, obs, rssm, monkeypatch):
         """With horizon 0 the goal is the posterior z (no prior step taken)."""
         spy = _spy_on(monkeypatch, rssm, "obs_step")
-        goal = make_agent(goal_imag_horizon=0).imagine_goal(obs)
+        goal, _ = make_agent(goal_imag_horizon=0).imagine_goal(obs)
         assert spy.count == 1  # only the single posterior obs_step ran
         torch.testing.assert_close(goal, spy.last_return[0])
 
@@ -84,7 +84,7 @@ class TestUsesRandomActions:
 class TestArgmaxFullMatchesFinalPriorMode:
     def test_goal_equals_argmax_of_final_logit(self, make_agent, obs, rssm, monkeypatch):
         spy = _spy_on(monkeypatch, rssm, "img_step")
-        goal = make_agent(goal_type="argmax_full", goal_imag_horizon=4).imagine_goal(obs)
+        goal, _ = make_agent(goal_type="argmax_full", goal_imag_horizon=4).imagine_goal(obs)
         final_logit = spy.last_return[2]
         expected = F.one_hot(torch.argmax(final_logit, dim=-1), num_classes=K).float()
         torch.testing.assert_close(goal, expected)
@@ -94,7 +94,7 @@ class TestNoGrad:
     @pytest.mark.parametrize("goal_type", ["full", "argmax_full"])
     def test_goal_does_not_require_grad(self, make_agent, obs, goal_type):
         # imagine_goal is @torch.no_grad: goals are detached targets, not learnable.
-        goal = make_agent(goal_type=goal_type).imagine_goal(obs)
+        goal, _ = make_agent(goal_type=goal_type).imagine_goal(obs)
         assert not goal.requires_grad
 
 

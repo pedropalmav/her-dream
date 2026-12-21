@@ -49,6 +49,7 @@ from her_dream.envs import make_envs
 from her_dream.rewards import make_reward, reward_offset
 from her_dream.trainer import (
     EXPLORER_GOAL_SOURCES,
+    IMAGINED_GOAL_SOURCES,
     REFRESHED_GOAL_SOURCES,
     OnlineTrainer,
     check_goal_refresh_every,
@@ -132,6 +133,12 @@ def validate_config(config):
 
     if config.env.goal_sample in REFRESHED_GOAL_SOURCES:
         check_goal_refresh_every(config.env.goal_refresh_every)
+
+    if getattr(config.model, "goal_min_survival", 0.0) > 0 and config.env.goal_sample not in IMAGINED_GOAL_SOURCES:
+        raise ValueError(
+            f"model.goal_min_survival has no effect with env.goal_sample={config.env.goal_sample}: only "
+            f"{', '.join(IMAGINED_GOAL_SOURCES)} filter goals by survival. Leave it at 0."
+        )
 
     if config.env.goal_sample == "text":
         assert config.mission_text, "goal_sample='text' requires mission_text=True so the agent owns a TextEncoderGRU."

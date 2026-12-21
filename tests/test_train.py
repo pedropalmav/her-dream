@@ -663,6 +663,27 @@ class TestLexaConfig:
         with pytest.raises(ValueError, match="goal_sample=peg requires lexa=True"):
             train.validate_config(cfg)
 
+    @pytest.mark.parametrize("source", ["buffer", "image", "peg"])
+    def test_goal_survival_rejected_on_sources_that_ignore_it(self, tmp_path, source):
+        cfg = make_config(
+            tmp_path,
+            lexa=True,
+            env=SimpleNamespace(goal_sample=source, task="random-goal_"),
+            model=SimpleNamespace(imag_reward_source="temporal", goal_min_survival=0.9),
+        )
+        with pytest.raises(ValueError, match="goal_min_survival"):
+            train.validate_config(cfg)
+
+    @pytest.mark.parametrize("source", ["imagination", "explore_imagination"])
+    def test_goal_survival_accepted_on_imagined_sources(self, tmp_path, source):
+        cfg = make_config(
+            tmp_path,
+            lexa=True,
+            env=SimpleNamespace(goal_sample=source, task="random-goal_"),
+            model=SimpleNamespace(imag_reward_source="temporal", goal_min_survival=0.9),
+        )
+        train.validate_config(cfg)
+
     def test_peg_goals_accepted_under_lexa(self, tmp_path):
         cfg = make_config(tmp_path, env=SimpleNamespace(goal_sample="peg"))
         cfg.lexa = True

@@ -58,6 +58,8 @@ class StubDreamer:
     # Real implementations under test.
     imagine_goal = Dreamer.imagine_goal
     _observe_start = Dreamer._observe_start
+    _imagine_goal_states = Dreamer._imagine_goal_states
+    _regenerate_dead_goals = Dreamer._regenerate_dead_goals
     encode_observation = Dreamer.encode_observation
     _random_action = Dreamer._random_action
 
@@ -71,6 +73,9 @@ class StubDreamer:
         self.act_dim = act_dim
         self.device = torch.device(device)
         self._embed_size = embed_size
+        self.use_cont_head = False
+        self.goal_min_survival = 0.0
+        self.goal_max_resamples = 10
         # Discrete action space of size `act_dim` -> _random_action yields one-hot.
         self._act_n = act_dim
         self._act_multi = False

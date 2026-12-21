@@ -97,6 +97,15 @@ class Dreamer(nn.Module):
         self.explore_goal_rollouts = int(explore_goal_cfg.num_rollouts) if explore_goal_cfg is not None else 1
         if self.explore_goal_rollouts < 1:
             raise ValueError(f"explore_goal.num_rollouts must be >= 1, got {self.explore_goal_rollouts}.")
+        # Survival filter on imagined goals (see `_regenerate_dead_goals`); 0 is off.
+        self.goal_min_survival = float(getattr(config, "goal_min_survival", 0.0))
+        self.goal_max_resamples = int(getattr(config, "goal_max_resamples", 10))
+        if not 0.0 <= self.goal_min_survival < 1.0:
+            raise ValueError(f"goal_min_survival must be in [0, 1), got {self.goal_min_survival}.")
+        if self.goal_max_resamples < 1:
+            raise ValueError(f"goal_max_resamples must be >= 1, got {self.goal_max_resamples}.")
+        if self.goal_min_survival > 0 and not self.use_cont_head:
+            raise ValueError("goal_min_survival > 0 requires use_cont_head=True: survival is read off that head.")
 
         # Cache action-space info for uniform random sampling (wm_only mode).
         # The env wrappers expose Box action spaces with custom `discrete` /
@@ -428,6 +437,9 @@ class Dreamer(nn.Module):
         can differ from the one `act` samples for the same obs (as it already
         does for plain "imagination" at is_first).
 
+        With `goal_min_survival` > 0, goals whose rollout probably crossed a
+        terminal state (lava) are imagined again (`_regenerate_dead_goals`).
+
         Args:
             obs: dict of (N, 1, *) current transitions of the envs that need a
                 fresh goal. Must be a copy: preprocess modifies it in place.
@@ -438,21 +450,80 @@ class Dreamer(nn.Module):
                 is_first=True are reset by obs_step either way.
 
         Returns:
-            (N, S, K) float32 one-hot goal on self.device.
+            (goal, metrics): the (N, S, K) float32 goals on self.device, and the
+            survival statistics of `_regenerate_dead_goals` (empty without the
+            continue head).
         """
         torch.compiler.cudagraph_mark_step_begin()
         N = obs["is_first"].shape[0]
-        # (N, S, K), (N, D), (N, S, K)
-        stoch, deter, logit = self._observe_start(obs, state)
+        # (N, S, K), (N, D)
+        start_stoch, start_deter, start_logit = self._observe_start(obs, state)
 
-        for _ in range(self.goal_imag_horizon):
-            # (N, A)
-            action = self._random_action(N)
-            stoch, deter, logit = self._frozen_rssm.img_step(stoch, deter, action)
+        def rollout(idx):
+            n = idx.shape[0]
+            stoch, deter, logit, survival = self._imagine_goal_states(
+                start_stoch[idx], start_deter[idx], start_logit[idx], lambda feat: self._random_action(n)
+            )
+            return {"stoch": stoch, "logit": logit, "survival": survival}
 
+        end, metrics = self._regenerate_dead_goals(rollout, N)
         # goal_repr selects sample (stoch) / mode (argmax one-hot) / raw logit, so the
         # goal matches whatever the reward function compares against.
-        return goals.goal_from_latent(self._goal_spec, stoch=stoch, logit=logit)
+        return goals.goal_from_latent(self._goal_spec, stoch=end["stoch"], logit=end["logit"]), metrics
+
+    def _imagine_goal_states(self, stoch, deter, logit, policy):
+        """Roll the frozen WM `goal_imag_horizon` steps under `policy(feat)`.
+
+        Returns:
+            The final stoch (B, S, K), deter (B, D), logit (B, S, K), and the
+            (B,) probability of surviving the whole rollout: the product of the
+            continue head over every imagined step. The product is needed because
+            the world model keeps imagining after a death and the head reads those
+            later states as alive again, so the final state alone hides it. All
+            ones without the continue head.
+        """
+        survival = torch.ones(stoch.shape[0], device=self.device)
+        for _ in range(self.goal_imag_horizon):
+            action = policy(self._frozen_rssm.get_feat(stoch, deter))
+            stoch, deter, logit = self._frozen_rssm.img_step(stoch, deter, action)
+            if self.use_cont_head:
+                feat = self._frozen_rssm.get_feat(stoch, deter)
+                survival = survival * to_f32(self._frozen_cont(feat).mean).squeeze(-1)
+        return stoch, deter, logit, survival
+
+    def _regenerate_dead_goals(self, rollout, N):
+        """Imagine goals for N envs, redoing those that probably crossed a death.
+
+        Envs whose rollout survives with probability below `goal_min_survival`
+        are rolled out again, up to `goal_max_resamples` times. An env that never
+        passes (e.g. one boxed in by lava) keeps its safest attempt, so every env
+        always gets a goal. With the filter off, `rollout` runs exactly once.
+
+        Args:
+            rollout: maps (n,) env indices to a dict of (n, ...) tensors with a
+                "survival" (n,) entry.
+
+        Returns:
+            (kept, metrics): the dict for all N envs, and scalars: "survival" of
+            the kept goals, "rejected" (fraction of first attempts below the
+            threshold) and "unsafe" (fraction still below it at the end).
+            Empty metrics without the continue head.
+        """
+        kept = rollout(torch.arange(N, device=self.device))
+        rejected = kept["survival"] < self.goal_min_survival
+        metrics = {"rejected": to_f32(rejected).mean()}
+        if self.goal_min_survival > 0:
+            for _ in range(self.goal_max_resamples):
+                pending = (kept["survival"] < self.goal_min_survival).nonzero(as_tuple=True)[0]
+                if pending.numel() == 0:
+                    break
+                new = rollout(pending)
+                better = new["survival"] > kept["survival"][pending]
+                for key, value in new.items():
+                    kept[key][pending[better]] = value[better]
+        metrics["unsafe"] = to_f32(kept["survival"] < self.goal_min_survival).mean()
+        metrics["survival"] = kept["survival"].mean()
+        return kept, metrics if self.use_cont_head else {}
 
     def _observe_start(self, obs, state=None):
         """Posterior of the frozen WM at `obs`, the start of a goal-imagination rollout.
@@ -493,6 +564,10 @@ class Dreamer(nn.Module):
         candidates are explorer trajectories rather than achiever pursuits of
         random goals, and there is no MPPI/CEM refit.
 
+        With `goal_min_survival` > 0, only rollouts that probably never crossed a
+        terminal state (lava) compete; an env where none qualifies gets a whole
+        new batch of rollouts (`_regenerate_dead_goals`).
+
         Args:
             obs: dict of (N, 1, *) current transitions of the envs that need a
                 fresh goal. Must be a copy: preprocess modifies it in place.
@@ -511,30 +586,47 @@ class Dreamer(nn.Module):
         N = obs["is_first"].shape[0]
         M = self.explore_goal_rollouts
         # (N, S, K), (N, D)
-        stoch, deter, logit = self._observe_start(obs, state)
-        # Rollout batch ordered (env, rollout), all from the same posterior.
-        # (N*M, S, K), (N*M, D)
-        stoch = stoch.repeat_interleave(M, dim=0)
-        deter = deter.repeat_interleave(M, dim=0)
-        logit = logit.repeat_interleave(M, dim=0)
-        # Only the final state is scored and kept, so the trajectory is not stored.
-        for _ in range(self.goal_imag_horizon):
-            feat = self._frozen_rssm.get_feat(stoch, deter)
-            action = self.explorer.frozen_policy(feat, None).rsample()
-            stoch, deter, logit = self._frozen_rssm.img_step(stoch, deter, action)
+        start = self._observe_start(obs, state)
 
-        # (N, M)
-        scores = to_f32(self._peg_score(self._frozen_rssm.get_feat(stoch, deter))).reshape(N, M)
-        best = scores.argmax(dim=-1)
-        idx = torch.arange(N, device=self.device) * M + best
+        def rollout(idx):
+            n = idx.shape[0]
+            # Rollout batch ordered (env, rollout), all from the same posterior.
+            # Only the final state is scored and kept, so the trajectory is not stored.
+            # (n*M, S, K), (n*M, D), (n*M, S, K), (n*M,)
+            stoch, deter, logit, survival = self._imagine_goal_states(
+                *(x[idx].repeat_interleave(M, dim=0) for x in start),
+                lambda feat: self.explorer.frozen_policy(feat, None).rsample(),
+            )
+            # (n, M)
+            scores = to_f32(self._peg_score(self._frozen_rssm.get_feat(stoch, deter))).reshape(n, M)
+            survival = survival.reshape(n, M)
+            alive = survival >= self.goal_min_survival
+            # Best-scoring survivor, or the safest rollout where none survives.
+            best = torch.where(
+                alive.any(dim=-1),
+                scores.masked_fill(~alive, -torch.inf).argmax(dim=-1),
+                survival.argmax(dim=-1),
+            )
+            rows = torch.arange(n, device=self.device)
+            pick = rows * M + best
+            return {
+                "stoch": stoch[pick],
+                "logit": logit[pick],
+                "survival": survival[rows, best],
+                "scores": scores,
+                "best_score": scores[rows, best],
+            }
+
+        end, survival_metrics = self._regenerate_dead_goals(rollout, N)
         # goal_repr selects sample / argmax one-hot / logit / prob of the chosen end state.
-        chosen = goals.goal_from_latent(self._goal_spec, stoch=stoch[idx], logit=logit[idx])
-        best_score = scores.max(dim=-1).values
+        chosen = goals.goal_from_latent(self._goal_spec, stoch=end["stoch"], logit=end["logit"])
+        scores, best_score = end["scores"], end["best_score"]
         metrics = {
             "score_best": best_score.mean(),
             "score_mean": scores.mean(),
             "score_std": scores.std(dim=-1).mean() if M > 1 else torch.zeros((), device=self.device),
             "score_gap": (best_score - scores.mean(dim=-1)).mean(),
+            **survival_metrics,
         }
         return chosen, metrics
 

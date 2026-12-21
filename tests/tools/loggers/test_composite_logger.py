@@ -47,6 +47,12 @@ class TestCompositeLoggerDelegation:
         for lg in lgs:
             lg.log_hydra_config.assert_called_once_with("cfg", "c", 0, False, ".")
 
+    def test_log_run_metadata_delegates_to_all(self):
+        cl, lgs = self._make()
+        cl.log_run_metadata({"git_sha": "abc"})
+        for lg in lgs:
+            lg.log_run_metadata.assert_called_once_with({"git_sha": "abc"})
+
     def test_zero_loggers_no_error(self):
         cl = CompositeLogger([])
         cl.scalar("x", 1.0)

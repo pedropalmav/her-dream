@@ -9,6 +9,7 @@ from .logging import Logger, Tee, make_logger, setup_console_log
 from .math_utils import WelfordAccumulator, compute_global_norm, compute_rms
 from .model_inspection import build_module_tree, print_module_tree, print_param_stats
 from .nn_utils import convert, freeze_clone, tensorstats, weight_init_
+from .run_metadata import LogdirExistsError, check_logdir_available, write_run_metadata
 from .torch_utils import pin_for, rpad, to_device, to_f32, to_i32, to_np
 from .training import Every, Once, enable_deterministic_run, set_seed_everywhere
 
@@ -42,4 +43,7 @@ __all__ = [
     "compute_global_norm",
     "WelfordAccumulator",
     "CudaBenchmark",
+    "LogdirExistsError",
+    "check_logdir_available",
+    "write_run_metadata",
 ]

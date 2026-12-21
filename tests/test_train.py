@@ -284,6 +284,17 @@ class TestTerminatingEnvValidation:
         train.main.__wrapped__(cfg)
         assert "reward_offset" not in capsys.readouterr().out
 
+    @pytest.mark.parametrize("goal_type", ["full", "prob", "max_cosine"])
+    def test_temporal_reward_warns_for_every_goal_type(self, noop, cfg, capsys, goal_type):
+        """The temporal reward is minus a distance, so it is negative even when the
+        goal type's own reward is not."""
+        cfg.env.task = "lava-grid_"
+        cfg.goal_type = goal_type
+        cfg.model.imag_reward_source = "temporal"
+        cfg.reward_offset = 0.0
+        train.main.__wrapped__(cfg)
+        assert "reward_offset" in capsys.readouterr().out
+
     def test_lava_without_cont_head_warns_but_runs(self, noop, cfg, capsys):
         """Without the continue head no imagined episode ends, so the actor never
         sees lava as terminal."""

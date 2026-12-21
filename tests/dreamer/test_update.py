@@ -352,3 +352,47 @@ class TestLexaUpdate:
         agent, goal_shape = make_real_dreamer(model__imag_reward_source="temporal")
         metrics = agent.update(StubReplayBuffer(goal_shape))
         assert {"loss/temporal", "loss/policy", "loss/repval"} <= set(metrics)
+
+
+class TestImaginationRewardOffset:
+    """`reward_offset` reaches the imagined reward exactly once, whatever its source."""
+
+    @staticmethod
+    def _imagined_reward(agent, goal_shape):
+        torch.manual_seed(0)
+        B, T = 3, 4
+        S, K = agent.rssm._stoch, agent.rssm._discrete
+        stoch = torch.nn.functional.one_hot(torch.randint(0, K, (B, T, S)), K).float()
+        feat = agent.rssm.get_feat(stoch, torch.randn(B, T, agent.rssm._deter))
+        goal = torch.nn.functional.one_hot(torch.randint(0, K, (B, S)), K).float()
+        with torch.no_grad():
+            return agent._imagination_reward(feat, stoch, stoch, goal), stoch, goal
+
+    @pytest.mark.parametrize("offset", [0.0, 1.0])
+    def test_temporal_is_the_offset_minus_the_distance(self, offset):
+        agent, gs = make_real_dreamer(model__imag_reward_source="temporal", model__reward_offset=offset)
+        reward, stoch, goal = self._imagined_reward(agent, gs)
+        with torch.no_grad():
+            expected = offset - agent.temporal_distance.distance(stoch, goal)
+        torch.testing.assert_close(reward, expected)
+
+    def test_goal_source_is_not_shifted_twice(self):
+        agent, gs = make_real_dreamer(goal_type="row_by_row", model__reward_offset=1.0)
+        reward, stoch, goal = self._imagined_reward(agent, gs)
+        matches = (stoch.argmax(-1) == goal.argmax(-1).unsqueeze(1)).float().mean(-1, keepdim=True)
+        torch.testing.assert_close(reward.float(), matches)
+
+    def test_head_source_is_not_shifted(self):
+        # The head regresses data["reward"], which already carries the offset. A
+        # fresh head predicts 0, so any other value here is a second shift.
+        agent, gs = make_real_dreamer(
+            model__use_reward_head=True, model__imag_reward_source="head", model__reward_offset=1.0
+        )
+        reward, _, _ = self._imagined_reward(agent, gs)
+        torch.testing.assert_close(reward, torch.zeros_like(reward))
+
+    def test_lexa_achiever_trains_on_the_shifted_reward_and_the_explorer_does_not(self):
+        agent, gs = make_real_dreamer(lexa=True, model__imag_reward_source="temporal", model__reward_offset=5.0)
+        metrics = agent.update(StubReplayBuffer(gs))
+        assert float(metrics["rew"]) > 2.0
+        assert float(metrics["explore_rew"]) == pytest.approx(float(metrics["disag_raw"]), rel=1e-4)

@@ -160,10 +160,12 @@ def _validate_terminating_env(config):
     if suite not in _TERMINATING_SUITES:
         return
 
-    if reward_offset(config) == 0.0 and str(config.goal_type) not in _NON_NEGATIVE_GOAL_TYPES:
+    # The temporal reward is minus a distance, so it is negative whatever the goal type.
+    temporal = getattr(config.model, "imag_reward_source", "goal") == "temporal"
+    if reward_offset(config) == 0.0 and (temporal or str(config.goal_type) not in _NON_NEGATIVE_GOAL_TYPES):
         print(
             f"[train] WARNING: the {suite} suite can terminate (stepping into lava) but "
-            "reward_offset=0.0, so the reward stays in {-1, 0}. Ending an episode then stops the "
+            "reward_offset=0.0, so the reward stays in [-1, 0]. Ending an episode then stops the "
             "accumulation of -1s and is worth more than surviving it — the agent is rewarded for "
             "dying. Set reward_offset=1.0 unless measuring exactly that."
         )
